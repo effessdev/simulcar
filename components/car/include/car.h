@@ -61,6 +61,12 @@ extern "C" {
 #define CAR_GRAVITY_MPS2 (9.81f)
 #endif
 
+/* Speed unit conversion. The API, the state and every speed tunable speak
+ * km/h; only the internal force integration works in SI (m/s). */
+#ifndef CAR_KMH_PER_MPS
+#define CAR_KMH_PER_MPS (3.6f)
+#endif
+
 /* Simulation step period, in milliseconds (10 ms = 100 Hz update rate). */
 #ifndef CAR_SIM_PERIOD_MS
 #define CAR_SIM_PERIOD_MS (10)
@@ -72,9 +78,9 @@ extern "C" {
 #define CAR_SIM_MAX_STEP_S (0.1f)
 #endif
 
-/* Below this speed the car is treated as standing still, in m/s. */
-#ifndef CAR_SPEED_EPSILON_MPS
-#define CAR_SPEED_EPSILON_MPS (0.05f)
+/* Below this speed the car is treated as standing still, in km/h. */
+#ifndef CAR_SPEED_EPSILON_KMH
+#define CAR_SPEED_EPSILON_KMH (0.18f)
 #endif
 
 /* FreeRTOS resources of the internal simulation task. */
@@ -91,11 +97,9 @@ extern "C" {
  * ---------------------------------------------------------------------- */
 
 typedef struct {
-  float speed_mps;         /* Signed road speed, m/s (0 when stopped). */
-  float acceleration_mps2; /* Longitudinal acceleration of the last step, m/s^2.
-                            */
-  float throttle;          /* Acceleration pedal position, 0.0 - 1.0. */
-  float brake;             /* Brake pedal position, 0.0 - 1.0. */
+  float speed_kmh; /* Signed road speed, km/h (0 when stopped). */
+  float throttle;  /* Acceleration pedal position, 0.0 - 1.0. */
+  float brake;     /* Brake pedal position, 0.0 - 1.0. */
 } car_state_t;
 
 /**
@@ -128,10 +132,6 @@ void car_set_brake(float brake);
  * @brief Get a consistent snapshot of the current vehicle state.
  */
 car_state_t car_get_state(void);
-
-float car_get_speed_mps(void);
-float car_get_speed_kmh(void);
-float car_get_acceleration_mps2(void);
 
 /**
  * @brief Theoretical top speed implied by power, drag and rolling resistance.

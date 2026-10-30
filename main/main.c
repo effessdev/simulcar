@@ -16,15 +16,16 @@ static const char *TAG = "app";
 
 #define DRIVE_TICK_MS (100)         /* control loop period */
 #define PEDAL_RAMP_PER_TICK (0.03f) /* full pedal travel in ~3.3 s */
-#define THROTTLE_GAIN_KMH (10.0f)   /* speed error that asks for full throttle \
-                                     */
-#define BRAKE_GAIN_KMH (20.0f)      /* speed error that asks for full brake */
+#define THROTTLE_GAIN_KMH                                                      \
+  (10.0f)                      /* speed error that asks for full throttle      \
+                                */
+#define BRAKE_GAIN_KMH (20.0f) /* speed error that asks for full brake */
 #define CRUISE_SPEED_KMH (80.0f)
 #define LAUNCH_TOLERANCE_KMH (2.0f) /* "reached cruise speed" window */
 #define CRUISE_TIME_MS (6000)
 #define REST_TIME_MS (3000)
-#define STOPPED_SPEED_MPS (0.1f) /* below this the car counts as stopped */
-#define LOG_EVERY_N_TICKS (5)    /* telemetry every 500 ms */
+#define STOPPED_SPEED_KMH (0.36f) /* below this the car counts as stopped */
+#define LOG_EVERY_N_TICKS (5)     /* telemetry every 500 ms */
 
 typedef enum {
   PHASE_LAUNCH = 0,
@@ -32,6 +33,10 @@ typedef enum {
   PHASE_BRAKE,
   PHASE_REST,
 } phase_t;
+
+/* -------------------------------------------------------------------------
+ * Helpers
+ * ---------------------------------------------------------------------- */
 
 static const char *phase_name(phase_t phase) {
   switch (phase) {
@@ -66,7 +71,7 @@ static float approach(float current, float target, float step) {
 /* Simple speed cruise controller: maps the speed error to smooth pedal inputs.
  */
 static void apply_pedals(float target_kmh, float *throttle, float *brake) {
-  const float error_kmh = target_kmh - car_get_speed_kmh();
+  const float error_kmh = target_kmh - car_get_state().speed_kmh;
 
   const float throttle_target = clamp01(error_kmh / THROTTLE_GAIN_KMH);
   const float brake_target = clamp01(-error_kmh / BRAKE_GAIN_KMH);
@@ -81,20 +86,21 @@ static void apply_pedals(float target_kmh, float *throttle, float *brake) {
 static phase_t enter_phase(phase_t next, uint32_t *ticks_in_phase) {
   *ticks_in_phase = 0;
   ESP_LOGI(TAG, "--- phase: %s (%.1f km/h) ---", phase_name(next),
-           car_get_speed_kmh());
+           car_get_state().speed_kmh);
   return next;
 }
 
-static void log_telemetry(uint32_t tick, float distance_m, phase_t phase) {
+static void log_telemetry(uint32_t tick, float distance_km, phase_t phase) {
   const car_state_t st = car_get_state();
 
-  ESP_LOGI(TAG,
-           "t=%5.1f s  d=%6.3f km  v=%6.1f km/h  a=%+5.2f m/s^2  thr=%.2f  "
-           "brk=%.2f  [%s]",
-           tick * (float)DRIVE_TICK_MS / 1000.0f, distance_m / 1000.0f,
-           st.speed_mps * 3.6f, st.acceleration_mps2, st.throttle, st.brake,
-           phase_name(phase));
+  ESP_LOGI(TAG, "t=%5.1f s  d=%6.3f km  v=%6.1f km/h  thr=%.2f  brk=%.2f  [%s]",
+           tick * (float)DRIVE_TICK_MS / 1000.0f, distance_km, st.speed_kmh,
+           st.throttle, st.brake, phase_name(phase));
 }
+
+/* -------------------------------------------------------------------------
+ * Application entry point
+ * ---------------------------------------------------------------------- */
 
 void app_main(void) {
   ESP_ERROR_CHECK(car_init());
@@ -117,8 +123,8 @@ void app_main(void) {
   phase_t phase = PHASE_LAUNCH;
   float throttle = 0.0f;
   float brake = 0.0f;
-  float distance_m = 0.0f;
-  float cycle_distance_m = 0.0f;
+  float distance_km = 0.0f;
+  float cycle_distance_km = 0.0f;
   uint32_t cycle = 0;
   uint32_t tick = 0;
   uint32_t cycle_ticks = 0;
@@ -131,7 +137,7 @@ void app_main(void) {
     switch (phase) {
     case PHASE_LAUNCH:
       target_kmh = CRUISE_SPEED_KMH;
-      if (state.speed_mps * 3.6f >= CRUISE_SPEED_KMH - LAUNCH_TOLERANCE_KMH) {
+      if (state.speed_kmh >= CRUISE_SPEED_KMH - LAUNCH_TOLERANCE_KMH) {
         phase = enter_phase(PHASE_CRUISE, &ticks_in_phase);
       }
       break;
@@ -145,10 +151,9 @@ void app_main(void) {
 
     case PHASE_BRAKE:
       target_kmh = 0.0f;
-      if (state.speed_mps <= STOPPED_SPEED_MPS) {
+      if (state.speed_kmh <= STOPPED_SPEED_KMH) {
         ESP_LOGI(TAG, "cycle %u complete: %.3f km in %.1f s", (unsigned)cycle,
-                 cycle_distance_m / 1000.0f,
-                 cycle_ticks * DRIVE_TICK_MS / 1000.0f);
+                 cycle_distance_km, cycle_ticks * DRIVE_TICK_MS / 1000.0f);
         phase = enter_phase(PHASE_REST, &ticks_in_phase);
       }
       break;
@@ -158,7 +163,7 @@ void app_main(void) {
       if (++ticks_in_phase * DRIVE_TICK_MS >= REST_TIME_MS) {
         cycle++;
         cycle_ticks = 0;
-        cycle_distance_m = 0.0f;
+        cycle_distance_km = 0.0f;
         phase = enter_phase(PHASE_LAUNCH, &ticks_in_phase);
       }
       break;
@@ -166,14 +171,15 @@ void app_main(void) {
 
     apply_pedals(target_kmh, &throttle, &brake);
 
-    const float dt_s = DRIVE_TICK_MS / 1000.0f;
-    distance_m += state.speed_mps * dt_s;
-    cycle_distance_m += state.speed_mps * dt_s;
+    /* Distance integrates as km/h * h, so no unit conversion is needed. */
+    const float dt_h = (DRIVE_TICK_MS / 1000.0f) / 3600.0f;
+    distance_km += state.speed_kmh * dt_h;
+    cycle_distance_km += state.speed_kmh * dt_h;
     tick++;
     cycle_ticks++;
 
     if (tick % LOG_EVERY_N_TICKS == 0) {
-      log_telemetry(tick, distance_m, phase);
+      log_telemetry(tick, distance_km, phase);
     }
 
     vTaskDelay(pdMS_TO_TICKS(DRIVE_TICK_MS));

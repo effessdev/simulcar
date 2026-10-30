@@ -4,10 +4,22 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
-
+/* -------------------------------------------------------------------------
+ * Module state
+ *
+ * One car per firmware image: the state lives here and is guarded by s_lock
+ * because both the simulation task and the caller touch it.
+ * ---------------------------------------------------------------------- */
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static car_state_t s_state;
 static bool s_initialized;
+
+/* -------------------------------------------------------------------------
+ * Internal helpers
+ *
+ * Force model and state plumbing. Everything here is static, so it stays
+ * inside this translation unit; the public API below is the only way in.
+ * ---------------------------------------------------------------------- */
 
 /* Clamp a pedal input into 0.0 - 1.0; NaN falls through to 0.0. */
 static float clamp01(float value) {
@@ -21,6 +33,11 @@ static float rolling_resistance_force(void) {
   return CAR_ROLLING_RESISTANCE_COEFF * CAR_MASS_KG * CAR_GRAVITY_MPS2;
 }
 
+/* Standing-still threshold expressed in the SI unit the physics works in. */
+static float speed_epsilon_mps(void) {
+  return CAR_SPEED_EPSILON_KMH / CAR_KMH_PER_MPS;
+}
+
 static float drag_force(float speed_mps) {
   return 0.5f * CAR_AIR_DENSITY_KG_M3 * CAR_DRAG_AREA_M2 * speed_mps *
          speed_mps;
@@ -31,7 +48,7 @@ static float drag_force(float speed_mps) {
 static float drive_force_available(float throttle, float speed_mps) {
   float force = throttle * CAR_MAX_DRIVE_FORCE_N;
 
-  if (speed_mps > CAR_SPEED_EPSILON_MPS) {
+  if (speed_mps > speed_epsilon_mps()) {
     const float power_force =
         (throttle * CAR_MAX_POWER_KW * 1000.0f) / speed_mps;
     if (power_force < force) {
@@ -52,17 +69,17 @@ static car_state_t state_snapshot(void) {
   return snapshot;
 }
 
-static void state_commit(float speed_mps, float acceleration_mps2) {
+static void state_commit(float speed_kmh) {
   taskENTER_CRITICAL(&s_lock);
-  s_state.speed_mps = speed_mps;
-  s_state.acceleration_mps2 = acceleration_mps2;
+  s_state.speed_kmh = speed_kmh;
   taskEXIT_CRITICAL(&s_lock);
 }
 
 /* Single integration step: new_v = v + (F_net / m) * dt */
 static void car_step(float dt_s) {
   const car_state_t st = state_snapshot();
-  const float v = st.speed_mps;
+  /* The physics runs in SI; the state is published in km/h. */
+  const float v = st.speed_kmh / CAR_KMH_PER_MPS;
 
   const float drive = drive_force_available(st.throttle, v);
   const float brake = st.brake * CAR_MAX_BRAKE_FORCE_N;
@@ -72,7 +89,7 @@ static void car_step(float dt_s) {
   float net_force;
   bool held_by_brake = false;
 
-  if (v > CAR_SPEED_EPSILON_MPS) {
+  if (v > speed_epsilon_mps()) {
     net_force = drive - brake - rolling - drag;
   } else {
     /* Standing still: the brake acts as a holding force, so the car only
@@ -82,15 +99,15 @@ static void car_step(float dt_s) {
     net_force = held_by_brake ? 0.0f : (drive - hold_force);
   }
 
-  float new_speed =
+  float new_speed_mps =
       held_by_brake ? 0.0f : (v + (net_force / CAR_MASS_KG) * dt_s);
 
   /* Resistive forces can slow the car down, but never reverse it. */
-  if (new_speed < 0.0f) {
-    new_speed = 0.0f;
+  if (new_speed_mps < 0.0f) {
+    new_speed_mps = 0.0f;
   }
 
-  state_commit(new_speed, (new_speed - v) / dt_s);
+  state_commit(new_speed_mps * CAR_KMH_PER_MPS);
 }
 
 static void car_task(void *arg) {
@@ -119,6 +136,10 @@ static void car_task(void *arg) {
   }
 }
 
+/* -------------------------------------------------------------------------
+ * Public API - declared in car.h
+ * ---------------------------------------------------------------------- */
+
 esp_err_t car_init(void) {
   taskENTER_CRITICAL(&s_lock);
   const bool already_running = s_initialized;
@@ -142,8 +163,7 @@ esp_err_t car_init(void) {
 
 void car_reset(void) {
   taskENTER_CRITICAL(&s_lock);
-  s_state.speed_mps = 0.0f;
-  s_state.acceleration_mps2 = 0.0f;
+  s_state.speed_kmh = 0.0f;
   s_state.throttle = 0.0f;
   s_state.brake = 0.0f;
   taskEXIT_CRITICAL(&s_lock);
@@ -163,14 +183,6 @@ void car_set_brake(float brake) {
 
 car_state_t car_get_state(void) { return state_snapshot(); }
 
-float car_get_speed_mps(void) { return state_snapshot().speed_mps; }
-
-float car_get_speed_kmh(void) { return state_snapshot().speed_mps * 3.6f; }
-
-float car_get_acceleration_mps2(void) {
-  return state_snapshot().acceleration_mps2;
-}
-
 float car_get_top_speed_kmh(void) {
   /* Solve P = (F_drag + F_rolling) * v for v with a bisection search. */
   const float max_power_w = CAR_MAX_POWER_KW * 1000.0f;
@@ -188,5 +200,5 @@ float car_get_top_speed_kmh(void) {
     }
   }
 
-  return 0.5f * (lo + hi) * 3.6f;
+  return 0.5f * (lo + hi) * CAR_KMH_PER_MPS;
 }
