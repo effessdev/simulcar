@@ -6,145 +6,183 @@
 /* Includes */
 #include "gatt_svc.h"
 #include "common.h"
-#include "heart_rate.h"
+#include "host/ble_hs_mbuf.h"
 #include "host/ble_uuid.h"
-#include <stdint.h>
+#include "os/os_mbuf.h"
+
+/* Defines */
+/* A pedal value travels from released (0) to floored (100) in whole percent. */
+#define PEDAL_PERCENT_MAX (100)
 
 /* Private function declarations */
-static int heart_rate_chr_access(uint16_t conn_handle, uint16_t attr_handle,
-                                 struct ble_gatt_access_ctxt *ctxt, void *arg);
-static int led_chr_access(uint16_t conn_handle, uint16_t attr_handle,
-                          struct ble_gatt_access_ctxt *ctxt, void *arg);
+static int pedal_chr_access(uint16_t conn_handle, uint16_t attr_handle,
+                            struct ble_gatt_access_ctxt *ctxt, void *arg);
+static int speed_chr_access(uint16_t conn_handle, uint16_t attr_handle,
+                            struct ble_gatt_access_ctxt *ctxt, void *arg);
+static int user_desc_access(uint16_t conn_handle, uint16_t attr_handle,
+                            struct ble_gatt_access_ctxt *ctxt, void *arg);
 
 /* Private variables */
-/* Heart rate service */
-static const ble_uuid16_t heart_rate_svc_uuid = BLE_UUID16_INIT(0x180D);
+/* Vehicle hooks, supplied by the application through gatt_svr_set_control */
+static const ble_control_iface_t *s_control;
 
-static uint8_t heart_rate_chr_val[2] = {0};
-static uint16_t heart_rate_chr_val_handle;
-static const ble_uuid16_t heart_rate_chr_uuid = BLE_UUID16_INIT(0x2A37);
+/*
+ * SimulCar control service, 6d5a0001-8b1f-4f2e-9c3d-1a2b3c4d5e6f.
+ *
+ * NimBLE stores 128-bit UUIDs least significant byte first, so the byte lists
+ * below read backwards compared to the usual UUID string notation.
+ */
+static const ble_uuid128_t car_svc_uuid =
+    BLE_UUID128_INIT(0x6f, 0x5e, 0x4d, 0x3c, 0x2b, 0x1a, 0x3d, 0x9c, 0x2e, 0x4f,
+                     0x1f, 0x8b, 0x01, 0x00, 0x5a, 0x6d);
 
-static uint16_t heart_rate_chr_conn_handle = BLE_HS_CONN_HANDLE_NONE;
-static bool heart_rate_chr_conn_handle_inited = false;
-static bool heart_rate_ind_status = false;
+/* Throttle characteristic, 6d5a0002-...: pedal position in percent. */
+static const ble_uuid128_t throttle_chr_uuid =
+    BLE_UUID128_INIT(0x6f, 0x5e, 0x4d, 0x3c, 0x2b, 0x1a, 0x3d, 0x9c, 0x2e, 0x4f,
+                     0x1f, 0x8b, 0x02, 0x00, 0x5a, 0x6d);
+static uint16_t throttle_chr_val_handle;
 
-/* Automation IO service */
-static const ble_uuid16_t auto_io_svc_uuid = BLE_UUID16_INIT(0x1815);
-static uint16_t led_chr_val_handle;
-static const ble_uuid128_t led_chr_uuid =
-    BLE_UUID128_INIT(0x23, 0xd1, 0xbc, 0xea, 0x5f, 0x78, 0x23, 0x15, 0xde, 0xef,
-                     0x12, 0x12, 0x25, 0x15, 0x00, 0x00);
+/* Brake characteristic, 6d5a0003-...: pedal position in percent. */
+static const ble_uuid128_t brake_chr_uuid =
+    BLE_UUID128_INIT(0x6f, 0x5e, 0x4d, 0x3c, 0x2b, 0x1a, 0x3d, 0x9c, 0x2e, 0x4f,
+                     0x1f, 0x8b, 0x03, 0x00, 0x5a, 0x6d);
+static uint16_t brake_chr_val_handle;
+
+/* Speed characteristic, 6d5a0004-...: live road speed in km/h. */
+static const ble_uuid128_t speed_chr_uuid =
+    BLE_UUID128_INIT(0x6f, 0x5e, 0x4d, 0x3c, 0x2b, 0x1a, 0x3d, 0x9c, 0x2e, 0x4f,
+                     0x1f, 0x8b, 0x04, 0x00, 0x5a, 0x6d);
+static uint16_t speed_chr_val_handle;
+
+static uint16_t speed_chr_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+static bool speed_chr_conn_handle_inited = false;
+static bool speed_notify_status = false;
+
+/* Characteristic user description (0x2901), so a peer can label the fields. */
+static const ble_uuid16_t user_desc_dsc_uuid = BLE_UUID16_INIT(0x2901);
+
+static struct ble_gatt_dsc_def throttle_chr_dscs[] = {
+    {.uuid = &user_desc_dsc_uuid.u,
+     .att_flags = BLE_GATT_CHR_F_READ,
+     .access_cb = user_desc_access,
+     .arg = (void *)"Throttle (%)"},
+    {0},
+};
+
+static struct ble_gatt_dsc_def brake_chr_dscs[] = {
+    {.uuid = &user_desc_dsc_uuid.u,
+     .att_flags = BLE_GATT_CHR_F_READ,
+     .access_cb = user_desc_access,
+     .arg = (void *)"Brake (%)"},
+    {0},
+};
+
+static struct ble_gatt_dsc_def speed_chr_dscs[] = {
+    {.uuid = &user_desc_dsc_uuid.u,
+     .att_flags = BLE_GATT_CHR_F_READ,
+     .access_cb = user_desc_access,
+     .arg = (void *)"Speed (km/h)"},
+    {0},
+};
 
 /* GATT services table */
 static const struct ble_gatt_svc_def gatt_svr_svcs[] = {
-    /* Heart rate service */
-    {.type = BLE_GATT_SVC_TYPE_PRIMARY,
-     .uuid = &heart_rate_svc_uuid.u,
-     .characteristics =
-         (struct ble_gatt_chr_def[]){
-             {/* Heart rate characteristic */
-              .uuid = &heart_rate_chr_uuid.u,
-              .access_cb = heart_rate_chr_access,
-              .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_INDICATE,
-              .val_handle = &heart_rate_chr_val_handle},
-             {
-                 0, /* No more characteristics in this service. */
-             }}},
-
-    /* Automation IO service */
+    /* SimulCar control service */
     {
         .type = BLE_GATT_SVC_TYPE_PRIMARY,
-        .uuid = &auto_io_svc_uuid.u,
+        .uuid = &car_svc_uuid.u,
         .characteristics =
-            (struct ble_gatt_chr_def[]){/* LED characteristic */
-                                        {.uuid = &led_chr_uuid.u,
-                                         .access_cb = led_chr_access,
-                                         .flags = BLE_GATT_CHR_F_WRITE,
-                                         .val_handle = &led_chr_val_handle},
-                                        {0}},
+            (struct ble_gatt_chr_def[]){
+                /* Throttle pedal, written by the peer and readable back */
+                {.uuid = &throttle_chr_uuid.u,
+                 .access_cb = pedal_chr_access,
+                 .descriptors = throttle_chr_dscs,
+                 .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE |
+                          BLE_GATT_CHR_F_WRITE_NO_RSP,
+                 .val_handle = &throttle_chr_val_handle},
+
+                /* Brake pedal, written by the peer and readable back */
+                {.uuid = &brake_chr_uuid.u,
+                 .access_cb = pedal_chr_access,
+                 .descriptors = brake_chr_dscs,
+                 .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE |
+                          BLE_GATT_CHR_F_WRITE_NO_RSP,
+                 .val_handle = &brake_chr_val_handle},
+
+                /* Road speed, read only and pushed out by notification */
+                {.uuid = &speed_chr_uuid.u,
+                 .access_cb = speed_chr_access,
+                 .descriptors = speed_chr_dscs,
+                 .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY,
+                 .val_handle = &speed_chr_val_handle},
+
+                {
+                    0, /* No more characteristics in this service. */
+                }},
     },
+
     {
         0, /* No more services. */
     },
 };
 
 /* Private functions */
-static int heart_rate_chr_access(uint16_t conn_handle, uint16_t attr_handle,
-                                 struct ble_gatt_access_ctxt *ctxt, void *arg) {
-  /* Local variables */
-  int rc = 0;
 
-  /* Handle access events */
-  /* Note: Heart rate characteristic is read only */
-  switch (ctxt->op) {
-
-  /* Read characteristic event */
-  case BLE_GATT_ACCESS_OP_READ_CHR:
-    /* Verify connection handle */
-    if (conn_handle != BLE_HS_CONN_HANDLE_NONE) {
-      ESP_LOGI(TAG, "characteristic read; conn_handle=%d attr_handle=%d",
-               conn_handle, attr_handle);
-    } else {
-      ESP_LOGI(TAG, "characteristic read by nimble stack; attr_handle=%d",
-               attr_handle);
-    }
-
-    /* Verify attribute handle */
-    if (attr_handle == heart_rate_chr_val_handle) {
-      /* Update access buffer value */
-      heart_rate_chr_val[1] = get_heart_rate();
-      rc = os_mbuf_append(ctxt->om, &heart_rate_chr_val,
-                          sizeof(heart_rate_chr_val));
-      return rc == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
-    }
-    goto error;
-
-  /* Unknown event */
-  default:
-    goto error;
-  }
-
-error:
-  ESP_LOGE(
-      TAG,
-      "unexpected access operation to heart rate characteristic, opcode: %d",
-      ctxt->op);
-  return BLE_ATT_ERR_UNLIKELY;
+/* Pedal position as a whole percentage, for a peer to read back. */
+static uint8_t pedal_percent(float pedal) {
+  return (uint8_t)(pedal * (float)PEDAL_PERCENT_MAX + 0.5f);
 }
 
-static int led_chr_access(uint16_t conn_handle, uint16_t attr_handle,
-                          struct ble_gatt_access_ctxt *ctxt, void *arg) {
+/*
+ *  Write a pedal position or read back the current one.
+ *  Both pedals share this callback; the attribute handle picks the pedal.
+ */
+static int pedal_chr_access(uint16_t conn_handle, uint16_t attr_handle,
+                            struct ble_gatt_access_ctxt *ctxt, void *arg) {
+  /* Local variables */
+  const bool is_throttle = (attr_handle == throttle_chr_val_handle);
+  const char *name = is_throttle ? "throttle" : "brake";
+
+  /* Without the application's hooks there is nothing to drive */
+  if (s_control == NULL) {
+    ESP_LOGE(TAG, "no vehicle control interface registered");
+    return BLE_ATT_ERR_UNLIKELY;
+  }
+
   /* Handle access events */
-  /* Note: LED characteristic is write only */
   switch (ctxt->op) {
 
   /* Write characteristic event */
-  case BLE_GATT_ACCESS_OP_WRITE_CHR:
-    /* Verify connection handle */
-    if (conn_handle != BLE_HS_CONN_HANDLE_NONE) {
-      ESP_LOGI(TAG, "characteristic write; conn_handle=%d attr_handle=%d",
-               conn_handle, attr_handle);
-    } else {
-      ESP_LOGI(TAG, "characteristic write by nimble stack; attr_handle=%d",
-               attr_handle);
+  case BLE_GATT_ACCESS_OP_WRITE_CHR: {
+    /* A pedal value is a single byte holding 0 - 100 percent */
+    if (ctxt->om->om_len != 1) {
+      goto error;
     }
 
-    /* Verify attribute handle */
-    if (attr_handle == led_chr_val_handle) {
-      /* Verify access buffer length */
-      if (ctxt->om->om_len == 1) {
-        /* Turn the LED on or off according to the operation bit */
-        if (ctxt->om->om_data[0]) {
-          ESP_LOGI(TAG, "led turned on! (but it didn't because I removed it)");
-        } else {
-          ESP_LOGI(TAG, "led turned off! (but it didn't because I removed it)");
-        }
-      } else {
-        goto error;
-      }
-      return 0;
+    uint8_t percent = 0;
+    os_mbuf_copydata(ctxt->om, 0, sizeof(percent), &percent);
+    if (percent > PEDAL_PERCENT_MAX) {
+      percent = PEDAL_PERCENT_MAX;
     }
-    goto error;
+
+    if (is_throttle) {
+      s_control->set_throttle((float)percent / (float)PEDAL_PERCENT_MAX);
+    } else {
+      s_control->set_brake((float)percent / (float)PEDAL_PERCENT_MAX);
+    }
+
+    ESP_LOGI(TAG, "%s set to %u%%; conn_handle=%d", name, (unsigned)percent,
+             conn_handle);
+    return 0;
+  }
+
+  /* Read characteristic event */
+  case BLE_GATT_ACCESS_OP_READ_CHR: {
+    const ble_vehicle_state_t st = s_control->get_state();
+    const uint8_t percent = pedal_percent(is_throttle ? st.throttle : st.brake);
+    int rc = os_mbuf_append(ctxt->om, &percent, sizeof(percent));
+    return rc == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+  }
 
   /* Unknown event */
   default:
@@ -152,16 +190,100 @@ static int led_chr_access(uint16_t conn_handle, uint16_t attr_handle,
   }
 
 error:
-  ESP_LOGE(TAG, "unexpected access operation to led characteristic, opcode: %d",
+  ESP_LOGE(TAG, "unexpected access operation to %s characteristic, opcode: %d",
+           name, ctxt->op);
+  return BLE_ATT_ERR_UNLIKELY;
+}
+
+/*
+ *  Read the live road speed.
+ *  Note: the speed characteristic is read only; updates use notifications.
+ */
+static int speed_chr_access(uint16_t conn_handle, uint16_t attr_handle,
+                            struct ble_gatt_access_ctxt *ctxt, void *arg) {
+  /* Without the application's hooks there is no speed to report */
+  if (s_control == NULL) {
+    ESP_LOGE(TAG, "no vehicle control interface registered");
+    return BLE_ATT_ERR_UNLIKELY;
+  }
+
+  /* Handle access events */
+  switch (ctxt->op) {
+
+  /* Read characteristic event */
+  case BLE_GATT_ACCESS_OP_READ_CHR: {
+    /* Two bytes, km/h, little endian */
+    const uint16_t speed_kmh =
+        (uint16_t)(s_control->get_state().speed_kmh + 0.5f);
+    int rc = os_mbuf_append(ctxt->om, &speed_kmh, sizeof(speed_kmh));
+    return rc == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+  }
+
+  /* Unknown event */
+  default:
+    goto error;
+  }
+
+error:
+  ESP_LOGE(TAG,
+           "unexpected access operation to speed characteristic, opcode: %d",
            ctxt->op);
   return BLE_ATT_ERR_UNLIKELY;
 }
 
+/*
+ *  Read a characteristic user description.
+ *  The descriptor definition carries its own label in the arg field.
+ */
+static int user_desc_access(uint16_t conn_handle, uint16_t attr_handle,
+                            struct ble_gatt_access_ctxt *ctxt, void *arg) {
+  /* Note: user description descriptors are read only */
+  if (ctxt->op != BLE_GATT_ACCESS_OP_READ_DSC) {
+    ESP_LOGE(TAG, "unexpected access operation to user description, opcode: %d",
+             ctxt->op);
+    return BLE_ATT_ERR_UNLIKELY;
+  }
+
+  const char *name = (const char *)arg;
+  if (name == NULL) {
+    return BLE_ATT_ERR_UNLIKELY;
+  }
+
+  int rc = os_mbuf_append(ctxt->om, name, strlen(name));
+  return rc == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+}
+
 /* Public functions */
-void send_heart_rate_indication(void) {
-  if (heart_rate_ind_status && heart_rate_chr_conn_handle_inited) {
-    ble_gatts_indicate(heart_rate_chr_conn_handle, heart_rate_chr_val_handle);
-    ESP_LOGI(TAG, "heart rate indication sent!");
+/*
+ *  Register the vehicle hooks the service drives and reads through.
+ */
+void gatt_svr_set_control(const ble_control_iface_t *control) {
+  s_control = control;
+}
+
+/*
+ *  Push the current speed to the subscribed peer.
+ *  Called periodically; does nothing while no peer listens.
+ */
+void gatt_svr_notify_car_status(void) {
+  if (s_control == NULL || !speed_notify_status ||
+      !speed_chr_conn_handle_inited) {
+    return;
+  }
+
+  const uint16_t speed_kmh =
+      (uint16_t)(s_control->get_state().speed_kmh + 0.5f);
+  struct os_mbuf *om = ble_hs_mbuf_from_flat(&speed_kmh, sizeof(speed_kmh));
+  if (om == NULL) {
+    ESP_LOGE(TAG, "failed to allocate speed notification");
+    return;
+  }
+
+  /* The stack takes ownership of the mbuf, also on failure */
+  int rc =
+      ble_gatts_notify_custom(speed_chr_conn_handle, speed_chr_val_handle, om);
+  if (rc != 0) {
+    ESP_LOGD(TAG, "failed to send speed notification, error code: %d", rc);
   }
 }
 
@@ -208,9 +330,8 @@ void gatt_svr_register_cb(struct ble_gatt_register_ctxt *ctxt, void *arg) {
 
 /*
  *  GATT server subscribe event callback
- *      1. Update heart rate subscription status
+ *      1. Update speed notification subscription status
  */
-
 void gatt_svr_subscribe_cb(struct ble_gap_event *event) {
   /* Check connection handle */
   if (event->subscribe.conn_handle != BLE_HS_CONN_HANDLE_NONE) {
@@ -222,18 +343,28 @@ void gatt_svr_subscribe_cb(struct ble_gap_event *event) {
   }
 
   /* Check attribute handle */
-  if (event->subscribe.attr_handle == heart_rate_chr_val_handle) {
-    /* Update heart rate subscription status */
-    heart_rate_chr_conn_handle = event->subscribe.conn_handle;
-    heart_rate_chr_conn_handle_inited = true;
-    heart_rate_ind_status = event->subscribe.cur_indicate;
+  if (event->subscribe.attr_handle == speed_chr_val_handle) {
+    /* Update speed notification subscription status */
+    speed_chr_conn_handle = event->subscribe.conn_handle;
+    speed_chr_conn_handle_inited = true;
+    speed_notify_status = event->subscribe.cur_notify;
   }
 }
 
-void gatt_svr_reset_heart_rate_subscription(void) {
-  heart_rate_chr_conn_handle = BLE_HS_CONN_HANDLE_NONE;
-  heart_rate_chr_conn_handle_inited = false;
-  heart_rate_ind_status = false;
+/*
+ *  Drop the subscription and release the pedals.
+ *  A controller that walks away must not leave the car driving.
+ */
+void gatt_svr_reset_car_state(void) {
+  speed_chr_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+  speed_chr_conn_handle_inited = false;
+  speed_notify_status = false;
+
+  /* Release the pedals; without hooks there is nothing to release */
+  if (s_control != NULL) {
+    s_control->set_throttle(0.0f);
+    s_control->set_brake(0.0f);
+  }
 }
 
 /*

@@ -27,6 +27,7 @@ static const char *TAG = "app";
 #define REST_TIME_MS (3000)
 #define STOPPED_SPEED_KMH (0.36f) /* below this the car counts as stopped */
 #define LOG_EVERY_N_TICKS (5)     /* telemetry every 500 ms */
+#define TELEMETRY_PERIOD_MS (500) /* standalone telemetry log period */
 
 typedef enum {
   PHASE_LAUNCH = 0,
@@ -100,11 +101,53 @@ static void log_telemetry(uint32_t tick, float distance_km, phase_t phase) {
 }
 
 /* -------------------------------------------------------------------------
+ * BLE control interface
+ *
+ * The only place where the BLE service and the car model meet: the service
+ * calls these hooks, so neither component has to know about the other.
+ * ---------------------------------------------------------------------- */
+
+static void control_set_throttle(float throttle) { car_set_throttle(throttle); }
+static void control_set_brake(float brake) { car_set_brake(brake); }
+
+static ble_vehicle_state_t control_get_state(void) {
+  const car_state_t st = car_get_state();
+  return (ble_vehicle_state_t){
+      .speed_kmh = st.speed_kmh,
+      .throttle = st.throttle,
+      .brake = st.brake,
+  };
+}
+
+static const ble_control_iface_t s_ble_control = {
+    .set_throttle = control_set_throttle,
+    .set_brake = control_set_brake,
+    .get_state = control_get_state,
+};
+
+/* -------------------------------------------------------------------------
  * Application entry point
  * ---------------------------------------------------------------------- */
 
-void app_main(void) {
-  ble_init();
+/* Report what the BLE side is currently doing to the car. */
+static void telemetry_task(void *arg) {
+  (void)arg;
 
-  // car component unused for now.
+  for (;;) {
+    const car_state_t st = car_get_state();
+    ESP_LOGI(TAG, "v=%6.1f km/h  thr=%3.0f%%  brk=%3.0f%%", st.speed_kmh,
+             st.throttle * 100.0f, st.brake * 100.0f);
+    vTaskDelay(pdMS_TO_TICKS(TELEMETRY_PERIOD_MS));
+  }
+}
+
+void app_main(void) {
+  /* The vehicle model has to run before the BLE service drives its pedals. */
+  ESP_ERROR_CHECK(car_init());
+
+  ble_init(&s_ble_control);
+
+  if (xTaskCreate(telemetry_task, "telemetry", 3072, NULL, 4, NULL) != pdPASS) {
+    ESP_LOGE(TAG, "failed to create telemetry task");
+  }
 }

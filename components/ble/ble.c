@@ -7,7 +7,10 @@
 #include "common.h"
 #include "gap.h"
 #include "gatt_svc.h"
-#include "heart_rate.h"
+
+/* Defines */
+/* Car status notification period, in milliseconds. */
+#define CAR_STATUS_PERIOD_MS (200)
 
 /* Library function declarations */
 void ble_store_config_init(void);
@@ -56,31 +59,34 @@ static void nimble_host_task(void *param) {
   vTaskDelete(NULL);
 }
 
-static void heart_rate_task(void *param) {
+static void car_status_task(void *param) {
   /* Task entry log */
-  ESP_LOGI(TAG, "heart rate task has been started!");
+  ESP_LOGI(TAG, "car status task has been started!");
 
   /* Loop forever */
-  while (1) {
-    /* Update heart rate value every 1 second */
-    update_heart_rate();
-    ESP_LOGI(TAG, "heart rate updated to %d", get_heart_rate());
-
-    /* Send heart rate indication if enabled */
-    send_heart_rate_indication();
+  for (;;) {
+    /* Push the current speed to every subscribed peer */
+    gatt_svr_notify_car_status();
 
     /* Sleep */
-    vTaskDelay(HEART_RATE_TASK_PERIOD);
+    vTaskDelay(pdMS_TO_TICKS(CAR_STATUS_PERIOD_MS));
   }
-
-  /* Clean up at exit */
-  vTaskDelete(NULL);
 }
 
-void ble_init(void) {
+void ble_init(const ble_control_iface_t *control) {
   /* Local variables */
   BaseType_t rc = 0;
   esp_err_t ret;
+
+  /* The control service has nothing to drive without the application hooks */
+  if (control == NULL || control->set_throttle == NULL ||
+      control->set_brake == NULL || control->get_state == NULL) {
+    ESP_LOGE(TAG, "invalid vehicle control interface");
+    return;
+  }
+
+  /* Hand the hooks to the GATT service before a peer can reach it */
+  gatt_svr_set_control(control);
 
   /*
    * NVS flash initialization
@@ -130,9 +136,9 @@ void ble_init(void) {
     return;
   }
 
-  rc = xTaskCreate(heart_rate_task, "Heart Rate", 4 * 1024, NULL, 5, NULL);
+  rc = xTaskCreate(car_status_task, "Car Status", 4 * 1024, NULL, 5, NULL);
   if (rc != pdPASS) {
-    ESP_LOGE(TAG, "failed to create heart rate task");
+    ESP_LOGE(TAG, "failed to create car status task");
     return;
   }
   return;
