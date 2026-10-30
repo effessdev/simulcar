@@ -5,6 +5,7 @@
 
 #include "esp_log.h"
 
+#include "ble.h"
 #include "car.h"
 
 static const char *TAG = "app";
@@ -103,85 +104,7 @@ static void log_telemetry(uint32_t tick, float distance_km, phase_t phase) {
  * ---------------------------------------------------------------------- */
 
 void app_main(void) {
-  ESP_ERROR_CHECK(car_init());
+  ble_init();
 
-  ESP_LOGI(TAG,
-           "Vehicle: %.0f kg, %.0f kW, drive limit %.0f N, brake limit %.0f N",
-           CAR_MASS_KG, CAR_MAX_POWER_KW, CAR_MAX_DRIVE_FORCE_N,
-           CAR_MAX_BRAKE_FORCE_N);
-  ESP_LOGI(TAG,
-           "Aero/rolling: Cd*A %.2f m^2, C_rr %.3f, air %.3f kg/m^3, physics "
-           "%.0f Hz",
-           CAR_DRAG_AREA_M2, CAR_ROLLING_RESISTANCE_COEFF,
-           CAR_AIR_DENSITY_KG_M3, 1000.0f / CAR_SIM_PERIOD_MS);
-  ESP_LOGI(TAG, "Estimated top speed: %.0f km/h", car_get_top_speed_kmh());
-  ESP_LOGI(
-      TAG,
-      "Cycle: launch -> cruise %.0f km/h for %.0f s -> brake -> rest %.0f s",
-      CRUISE_SPEED_KMH, CRUISE_TIME_MS / 1000.0f, REST_TIME_MS / 1000.0f);
-
-  phase_t phase = PHASE_LAUNCH;
-  float throttle = 0.0f;
-  float brake = 0.0f;
-  float distance_km = 0.0f;
-  float cycle_distance_km = 0.0f;
-  uint32_t cycle = 0;
-  uint32_t tick = 0;
-  uint32_t cycle_ticks = 0;
-  uint32_t ticks_in_phase = 0;
-
-  for (;;) {
-    const car_state_t state = car_get_state();
-    float target_kmh = 0.0f;
-
-    switch (phase) {
-    case PHASE_LAUNCH:
-      target_kmh = CRUISE_SPEED_KMH;
-      if (state.speed_kmh >= CRUISE_SPEED_KMH - LAUNCH_TOLERANCE_KMH) {
-        phase = enter_phase(PHASE_CRUISE, &ticks_in_phase);
-      }
-      break;
-
-    case PHASE_CRUISE:
-      target_kmh = CRUISE_SPEED_KMH;
-      if (++ticks_in_phase * DRIVE_TICK_MS >= CRUISE_TIME_MS) {
-        phase = enter_phase(PHASE_BRAKE, &ticks_in_phase);
-      }
-      break;
-
-    case PHASE_BRAKE:
-      target_kmh = 0.0f;
-      if (state.speed_kmh <= STOPPED_SPEED_KMH) {
-        ESP_LOGI(TAG, "cycle %u complete: %.3f km in %.1f s", (unsigned)cycle,
-                 cycle_distance_km, cycle_ticks * DRIVE_TICK_MS / 1000.0f);
-        phase = enter_phase(PHASE_REST, &ticks_in_phase);
-      }
-      break;
-
-    case PHASE_REST:
-      target_kmh = 0.0f;
-      if (++ticks_in_phase * DRIVE_TICK_MS >= REST_TIME_MS) {
-        cycle++;
-        cycle_ticks = 0;
-        cycle_distance_km = 0.0f;
-        phase = enter_phase(PHASE_LAUNCH, &ticks_in_phase);
-      }
-      break;
-    }
-
-    apply_pedals(target_kmh, &throttle, &brake);
-
-    /* Distance integrates as km/h * h, so no unit conversion is needed. */
-    const float dt_h = (DRIVE_TICK_MS / 1000.0f) / 3600.0f;
-    distance_km += state.speed_kmh * dt_h;
-    cycle_distance_km += state.speed_kmh * dt_h;
-    tick++;
-    cycle_ticks++;
-
-    if (tick % LOG_EVERY_N_TICKS == 0) {
-      log_telemetry(tick, distance_km, phase);
-    }
-
-    vTaskDelay(pdMS_TO_TICKS(DRIVE_TICK_MS));
-  }
+  // car component unused for now.
 }
