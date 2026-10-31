@@ -1,4 +1,4 @@
-Enable Bluetooth and set "NimBLE - BLE only" using Menuconfig.
+# SimulCar README
 
 ## Driving the car over BLE
 
