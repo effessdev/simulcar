@@ -55,6 +55,18 @@ static float clamp01(float value) {
   return (value > 1.0f) ? 1.0f : value;
 }
 
+/* Clamp a signed control input into -1.0 - 1.0; NaN falls through to 0.0. */
+static float clamp_signed(float value) {
+  if (value > 1.0f) {
+    return 1.0f;
+  }
+  if (value < -1.0f) {
+    return -1.0f;
+  }
+  /* NaN compares false against every bound, so catch it here. */
+  return (value == value) ? value : 0.0f;
+}
+
 static float rolling_resistance_force(void) {
   return ROLLING_COEFF * MASS_KG * GRAVITY_MPS2;
 }
@@ -185,6 +197,7 @@ void car_reset(void) {
   s_state.speed_kmh = 0.0f;
   s_state.throttle = 0.0f;
   s_state.brake = 0.0f;
+  s_state.steering = 0.0f;
   taskEXIT_CRITICAL(&s_lock);
 }
 
@@ -197,6 +210,12 @@ void car_set_throttle(float throttle) {
 void car_set_brake(float brake) {
   taskENTER_CRITICAL(&s_lock);
   s_state.brake = clamp01(brake);
+  taskEXIT_CRITICAL(&s_lock);
+}
+
+void car_set_steering(float steering) {
+  taskENTER_CRITICAL(&s_lock);
+  s_state.steering = clamp_signed(steering);
   taskEXIT_CRITICAL(&s_lock);
 }
 

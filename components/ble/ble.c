@@ -80,7 +80,8 @@ void ble_init(const ble_control_iface_t *control) {
 
   /* The control service has nothing to drive without the application hooks */
   if (control == NULL || control->set_throttle == NULL ||
-      control->set_brake == NULL || control->get_state == NULL) {
+      control->set_brake == NULL || control->set_steering == NULL ||
+      control->get_state == NULL) {
     ESP_LOGE(TAG, "invalid vehicle control interface");
     return;
   }

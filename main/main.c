@@ -18,20 +18,23 @@ static const char *TAG = "app";
  * calls these hooks, so neither component has to know about the other.
  * ---------------------------------------------------------------------- */
 
-/* car_set_throttle and car_set_brake already match the interface signature,
- * so they are plugged in as is; only the state snapshot needs translating. */
+/* car_set_throttle, car_set_brake and car_set_steering already match the
+ * interface signature, so they are plugged in as is; only the state snapshot
+ * needs translating. */
 static ble_vehicle_state_t control_get_state(void) {
   const car_state_t st = car_get_state();
   return (ble_vehicle_state_t){
       .speed_kmh = st.speed_kmh,
       .throttle = st.throttle,
       .brake = st.brake,
+      .steering = st.steering,
   };
 }
 
 static const ble_control_iface_t s_ble_control = {
     .set_throttle = car_set_throttle,
     .set_brake = car_set_brake,
+    .set_steering = car_set_steering,
     .get_state = control_get_state,
 };
 
@@ -45,8 +48,9 @@ static void telemetry_task(void *arg) {
 
   for (;;) {
     const car_state_t st = car_get_state();
-    ESP_LOGI(TAG, "v=%6.1f km/h  thr=%3.0f%%  brk=%3.0f%%", st.speed_kmh,
-             st.throttle * 100.0f, st.brake * 100.0f);
+    ESP_LOGI(TAG, "v=%6.1f km/h  thr=%3.0f%%  brk=%3.0f%%  str=%+3.0f%%",
+             st.speed_kmh, st.throttle * 100.0f, st.brake * 100.0f,
+             st.steering * 100.0f);
     vTaskDelay(pdMS_TO_TICKS(TELEMETRY_PERIOD_MS));
   }
 }

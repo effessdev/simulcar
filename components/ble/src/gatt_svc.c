@@ -14,11 +14,16 @@
 /* A pedal value travels from released (0) to floored (100) in whole percent. */
 #define PEDAL_PERCENT_MAX (100)
 
+/* A steering value travels from full left (-100) to full right (100). */
+#define STEER_PERCENT_MAX (100)
+
 /* Private function declarations */
 static int pedal_chr_access(uint16_t conn_handle, uint16_t attr_handle,
                             struct ble_gatt_access_ctxt *ctxt, void *arg);
 static int speed_chr_access(uint16_t conn_handle, uint16_t attr_handle,
                             struct ble_gatt_access_ctxt *ctxt, void *arg);
+static int steering_chr_access(uint16_t conn_handle, uint16_t attr_handle,
+                               struct ble_gatt_access_ctxt *ctxt, void *arg);
 static int user_desc_access(uint16_t conn_handle, uint16_t attr_handle,
                             struct ble_gatt_access_ctxt *ctxt, void *arg);
 
@@ -58,6 +63,12 @@ static uint16_t speed_chr_conn_handle = BLE_HS_CONN_HANDLE_NONE;
 static bool speed_chr_conn_handle_inited = false;
 static bool speed_notify_status = false;
 
+/* Steering characteristic, 6d5a0005-...: turn direction in percent. */
+static const ble_uuid128_t steering_chr_uuid =
+    BLE_UUID128_INIT(0x6f, 0x5e, 0x4d, 0x3c, 0x2b, 0x1a, 0x3d, 0x9c, 0x2e, 0x4f,
+                     0x1f, 0x8b, 0x05, 0x00, 0x5a, 0x6d);
+static uint16_t steering_chr_val_handle;
+
 /* Characteristic user description (0x2901), so a peer can label the fields. */
 static const ble_uuid16_t user_desc_dsc_uuid = BLE_UUID16_INIT(0x2901);
 
@@ -82,6 +93,14 @@ static struct ble_gatt_dsc_def speed_chr_dscs[] = {
      .att_flags = BLE_GATT_CHR_F_READ,
      .access_cb = user_desc_access,
      .arg = (void *)"Speed (km/h)"},
+    {0},
+};
+
+static struct ble_gatt_dsc_def steering_chr_dscs[] = {
+    {.uuid = &user_desc_dsc_uuid.u,
+     .att_flags = BLE_GATT_CHR_F_READ,
+     .access_cb = user_desc_access,
+     .arg = (void *)"Steering (-100..100)"},
     {0},
 };
 
@@ -116,6 +135,14 @@ static const struct ble_gatt_svc_def gatt_svr_svcs[] = {
                  .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY,
                  .val_handle = &speed_chr_val_handle},
 
+                /* Turn direction, written by the peer and readable back */
+                {.uuid = &steering_chr_uuid.u,
+                 .access_cb = steering_chr_access,
+                 .descriptors = steering_chr_dscs,
+                 .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE |
+                          BLE_GATT_CHR_F_WRITE_NO_RSP,
+                 .val_handle = &steering_chr_val_handle},
+
                 {
                     0, /* No more characteristics in this service. */
                 }},
@@ -131,6 +158,12 @@ static const struct ble_gatt_svc_def gatt_svr_svcs[] = {
 /* Pedal position as a whole percentage, for a peer to read back. */
 static uint8_t pedal_percent(float pedal) {
   return (uint8_t)(pedal * (float)PEDAL_PERCENT_MAX + 0.5f);
+}
+
+/* Turn direction as a whole percentage, rounded away from straight. */
+static int8_t steering_percent(float steering) {
+  const float scaled = steering * (float)STEER_PERCENT_MAX;
+  return (int8_t)(scaled >= 0.0f ? scaled + 0.5f : scaled - 0.5f);
 }
 
 /*
@@ -227,6 +260,61 @@ static int speed_chr_access(uint16_t conn_handle, uint16_t attr_handle,
 error:
   ESP_LOGE(TAG,
            "unexpected access operation to speed characteristic, opcode: %d",
+           ctxt->op);
+  return BLE_ATT_ERR_UNLIKELY;
+}
+
+/*
+ *  Write a turn direction or read back the current one.
+ *  A steering value is a single signed byte holding -100 - 100 percent.
+ */
+static int steering_chr_access(uint16_t conn_handle, uint16_t attr_handle,
+                               struct ble_gatt_access_ctxt *ctxt, void *arg) {
+  /* Without the application's hooks there is nothing to steer */
+  if (s_control == NULL) {
+    ESP_LOGE(TAG, "no vehicle control interface registered");
+    return BLE_ATT_ERR_UNLIKELY;
+  }
+
+  /* Handle access events */
+  switch (ctxt->op) {
+
+  /* Write characteristic event */
+  case BLE_GATT_ACCESS_OP_WRITE_CHR: {
+    if (ctxt->om->om_len != 1) {
+      goto error;
+    }
+
+    int8_t percent = 0;
+    os_mbuf_copydata(ctxt->om, 0, sizeof(percent), &percent);
+    if (percent > STEER_PERCENT_MAX) {
+      percent = STEER_PERCENT_MAX;
+    } else if (percent < -STEER_PERCENT_MAX) {
+      percent = -STEER_PERCENT_MAX;
+    }
+
+    s_control->set_steering((float)percent / (float)STEER_PERCENT_MAX);
+
+    ESP_LOGI(TAG, "steering set to %d%%; conn_handle=%d", (int)percent,
+             conn_handle);
+    return 0;
+  }
+
+  /* Read characteristic event */
+  case BLE_GATT_ACCESS_OP_READ_CHR: {
+    const int8_t percent = steering_percent(s_control->get_state().steering);
+    int rc = os_mbuf_append(ctxt->om, &percent, sizeof(percent));
+    return rc == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+  }
+
+  /* Unknown event */
+  default:
+    goto error;
+  }
+
+error:
+  ESP_LOGE(TAG,
+           "unexpected access operation to steering characteristic, opcode: %d",
            ctxt->op);
   return BLE_ATT_ERR_UNLIKELY;
 }
@@ -352,18 +440,19 @@ void gatt_svr_subscribe_cb(struct ble_gap_event *event) {
 }
 
 /*
- *  Drop the subscription and release the pedals.
- *  A controller that walks away must not leave the car driving.
+ *  Drop the subscription, release the pedals and centre the steering.
+ *  A controller that walks away must not leave the car driving or turning.
  */
 void gatt_svr_reset_car_state(void) {
   speed_chr_conn_handle = BLE_HS_CONN_HANDLE_NONE;
   speed_chr_conn_handle_inited = false;
   speed_notify_status = false;
 
-  /* Release the pedals; without hooks there is nothing to release */
+  /* Release the controls; without hooks there is nothing to release */
   if (s_control != NULL) {
     s_control->set_throttle(0.0f);
     s_control->set_brake(0.0f);
+    s_control->set_steering(0.0f);
   }
 }
 

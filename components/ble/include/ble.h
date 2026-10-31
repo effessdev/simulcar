@@ -16,11 +16,13 @@ typedef struct {
   float speed_kmh; /* Signed road speed, km/h. */
   float throttle;  /* Acceleration pedal position, 0.0 - 1.0. */
   float brake;     /* Brake pedal position, 0.0 - 1.0. */
+  float steering; /* Turn direction, -1.0 (left) - 1.0 (right), 0 = straight. */
 } ble_vehicle_state_t;
 
 typedef struct {
   void (*set_throttle)(float throttle);
   void (*set_brake)(float brake);
+  void (*set_steering)(float steering);
   ble_vehicle_state_t (*get_state)(void);
 } ble_control_iface_t;
 

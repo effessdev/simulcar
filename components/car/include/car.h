@@ -20,6 +20,7 @@ typedef struct {
   float speed_kmh; /* Signed road speed, km/h (0 when stopped). */
   float throttle;  /* Acceleration pedal position, 0.0 - 1.0. */
   float brake;     /* Brake pedal position, 0.0 - 1.0. */
+  float steering; /* Turn direction, -1.0 (left) - 1.0 (right), 0 = straight. */
 } car_state_t;
 
 /**
@@ -47,6 +48,15 @@ void car_set_throttle(float throttle);
  * Values outside 0.0 - 1.0 and NaN are clamped to 0.0.
  */
 void car_set_brake(float brake);
+
+/**
+ * @brief Set the turn direction, -1.0 (full left) through 0.0 (straight) to
+ * 1.0 (full right).
+ *
+ * The value is only stored in the state; the simulation does not steer with
+ * it. Values outside -1.0 - 1.0 and NaN are clamped to 0.0.
+ */
+void car_set_steering(float steering);
 
 /**
  * @brief Get a consistent snapshot of the current vehicle state.
