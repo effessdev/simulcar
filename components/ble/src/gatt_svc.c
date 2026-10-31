@@ -3,21 +3,30 @@
  *
  * SPDX-License-Identifier: Unlicense OR CC0-1.0
  */
-/* Includes */
+/* ========================================================================== *
+ * INCLUDES
+ * ========================================================================== */
+
 #include "gatt_svc.h"
 #include "common.h"
 #include "host/ble_hs_mbuf.h"
 #include "host/ble_uuid.h"
 #include "os/os_mbuf.h"
 
-/* Defines */
+/* ========================================================================== *
+ * DEFINES
+ * ========================================================================== */
+
 /* A pedal value travels from released (0) to floored (100) in whole percent. */
 #define PEDAL_PERCENT_MAX (100)
 
 /* A steering value travels from full left (-100) to full right (100). */
 #define STEER_PERCENT_MAX (100)
 
-/* Private function declarations */
+/* ========================================================================== *
+ * PRIVATE FUNCTION DECLARATIONS
+ * ========================================================================== */
+
 static int pedal_chr_access(uint16_t conn_handle, uint16_t attr_handle,
                             struct ble_gatt_access_ctxt *ctxt, void *arg);
 static int speed_chr_access(uint16_t conn_handle, uint16_t attr_handle,
@@ -27,7 +36,10 @@ static int steering_chr_access(uint16_t conn_handle, uint16_t attr_handle,
 static int user_desc_access(uint16_t conn_handle, uint16_t attr_handle,
                             struct ble_gatt_access_ctxt *ctxt, void *arg);
 
-/* Private variables */
+/* ========================================================================== *
+ * PRIVATE VARIABLES
+ * ========================================================================== */
+
 /* Vehicle hooks, supplied by the application through gatt_svr_set_control */
 static const ble_control_iface_t *s_control;
 
@@ -104,7 +116,7 @@ static struct ble_gatt_dsc_def steering_chr_dscs[] = {
     {0},
 };
 
-/* GATT services table */
+/* --- GATT services table --- */
 static const struct ble_gatt_svc_def gatt_svr_svcs[] = {
     /* SimulCar control service */
     {
@@ -153,7 +165,9 @@ static const struct ble_gatt_svc_def gatt_svr_svcs[] = {
     },
 };
 
-/* Private functions */
+/* ========================================================================== *
+ * PRIVATE FUNCTIONS
+ * ========================================================================== */
 
 /* Pedal position as a whole percentage, for a peer to read back. */
 static uint8_t pedal_percent(float pedal) {
@@ -165,6 +179,10 @@ static int8_t steering_percent(float steering) {
   const float scaled = steering * (float)STEER_PERCENT_MAX;
   return (int8_t)(scaled >= 0.0f ? scaled + 0.5f : scaled - 0.5f);
 }
+
+/* ------------------------------------------ *
+ * GATT CHARACTERISTIC ACCESS CALLBACKS
+ * ------------------------------------------ */
 
 /*
  *  Write a pedal position or read back the current one.
@@ -319,6 +337,10 @@ error:
   return BLE_ATT_ERR_UNLIKELY;
 }
 
+/* ------------------------------------------ *
+ * GATT DESCRIPTOR ACCESS CALLBACK
+ * ------------------------------------------ */
+
 /*
  *  Read a characteristic user description.
  *  The descriptor definition carries its own label in the arg field.
@@ -341,7 +363,10 @@ static int user_desc_access(uint16_t conn_handle, uint16_t attr_handle,
   return rc == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
 }
 
-/* Public functions */
+/* ========================================================================== *
+ * PUBLIC FUNCTIONS
+ * ========================================================================== */
+
 /*
  *  Register the vehicle hooks the service drives and reads through.
  */
