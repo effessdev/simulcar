@@ -1,0 +1,108 @@
+menu "Car Simulation"
+
+    # Menuconfig has no float options, so every fractional tunable below is
+    # stored as an integer in a scaled unit and converted back to SI in
+    # car.c. The shipped baseline values live in sdkconfig.defaults.
+
+    config CAR_MASS_KG
+        int "Vehicle mass, incl. driver and fuel (kg)"
+        range 100 5000
+        default 1450
+        help
+            Kerb weight of the simulated car. Mass decides how strongly the
+            drive and brake forces change the speed.
+
+    config CAR_MAX_DRIVE_FORCE_N
+        int "Maximum drive force (N)"
+        range 0 40000
+        default 4500
+        help
+            Highest force the tyres can put down (traction / torque limit).
+
+    config CAR_MAX_POWER_KW
+        int "Peak power (kW)"
+        range 0 2000
+        default 110
+        help
+            Peak engine or motor power. It caps the drive force once the car
+            is moving, so the model cannot accelerate past its power.
+
+    config CAR_MAX_BRAKE_FORCE_N
+        int "Maximum brake force (N)"
+        range 0 60000
+        default 14000
+        help
+            Braking force at full brake input. 14000 N is about 1 g for a
+            1450 kg car.
+
+    config CAR_DRAG_AREA_DM2
+        int "Aerodynamic drag factor Cd * A (dm^2)"
+        range 1 1000
+        default 65
+        help
+            Drag coefficient times frontal area, in square decimetres
+            (1 dm^2 = 0.01 m^2), so 65 means a Cd * A of 0.65 m^2.
+
+    config CAR_AIR_DENSITY_G_M3
+        int "Air density (g/m^3)"
+        range 500 2000
+        default 1225
+        help
+            Air density at sea level (1225 g/m^3 is 1.225 kg/m^3). Lower it
+            when driving at altitude.
+
+    config CAR_ROLLING_COEFF_MILLI
+        int "Rolling resistance coefficient (1/1000)"
+        range 1 200
+        default 15
+        help
+            Rolling resistance of tyres plus drivetrain losses, in
+            thousandths: 15 is 0.015, a typical road car value.
+
+    config CAR_GRAVITY_C_MPS2
+        int "Gravitational acceleration (cm/s^2)"
+        range 100 2000
+        default 981
+        help
+            Gravitational acceleration in centimetres per second squared;
+            981 cm/s^2 is 9.81 m/s^2.
+
+    config CAR_SIM_PERIOD_MS
+        int "Simulation step period (ms)"
+        range 1 1000
+        default 10
+        help
+            Period of the internal simulation task; 10 ms gives a 100 Hz
+            update rate.
+
+    config CAR_SIM_MAX_STEP_MS
+        int "Longest integrated time step (ms)"
+        range 1 1000
+        default 100
+        help
+            Upper clamp for one integration step. A larger gap (scheduler
+            stall, debugger break) is clamped so the model never jumps.
+
+    config CAR_SPEED_EPSILON_MM_S
+        int "Standstill threshold (mm/s)"
+        range 1 10000
+        default 50
+        help
+            Below this speed the car counts as standing still, which is what
+            lets the brake hold it at rest.
+
+    config CAR_TASK_STACK_SIZE
+        int "Simulation task stack size (bytes)"
+        range 1024 16384
+        default 3072
+        help
+            Stack size of the internal FreeRTOS simulation task.
+
+    config CAR_TASK_PRIORITY
+        int "Simulation task priority"
+        range 1 24
+        default 5
+        help
+            Priority of the internal FreeRTOS simulation task.
+
+endmenu

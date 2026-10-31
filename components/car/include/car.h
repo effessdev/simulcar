@@ -9,91 +9,11 @@ extern "C" {
 #endif
 
 /* -------------------------------------------------------------------------
- * Vehicle parameters
- *
- * Every value below is guarded with #ifndef, so you can tune a car in three
- * ways:
- *   1. Edit the default right here.
- *   2. Override it from the build system: -D CAR_MASS_KG=1350.0f
- *   3. Redefine it before including this header in your own source file.
- * ---------------------------------------------------------------------- */
-
-/* Kerb weight incl. driver and fuel, in kilograms. */
-#ifndef CAR_MASS_KG
-#define CAR_MASS_KG (1450.0f)
-#endif
-
-/* Maximum drive force the tyres can put down (traction / torque limit), in
- * newtons. */
-#ifndef CAR_MAX_DRIVE_FORCE_N
-#define CAR_MAX_DRIVE_FORCE_N (4500.0f)
-#endif
-
-/* Peak engine or motor power, in kilowatts. Limits force at higher speeds. */
-#ifndef CAR_MAX_POWER_KW
-#define CAR_MAX_POWER_KW (110.0f)
-#endif
-
-/* Maximum braking force at full brake input, in newtons (14000 N ~ 1 g for 1450
- * kg). */
-#ifndef CAR_MAX_BRAKE_FORCE_N
-#define CAR_MAX_BRAKE_FORCE_N (14000.0f)
-#endif
-
-/* Aerodynamic drag factor: drag coefficient * frontal area (Cd * A), in m^2. */
-#ifndef CAR_DRAG_AREA_M2
-#define CAR_DRAG_AREA_M2 (0.65f)
-#endif
-
-/* Air density at sea level, in kg/m^3. Lower it for altitude. */
-#ifndef CAR_AIR_DENSITY_KG_M3
-#define CAR_AIR_DENSITY_KG_M3 (1.225f)
-#endif
-
-/* Rolling resistance coefficient (tyres + drivetrain losses). 0.010-0.015 road
- * car. */
-#ifndef CAR_ROLLING_RESISTANCE_COEFF
-#define CAR_ROLLING_RESISTANCE_COEFF (0.015f)
-#endif
-
-/* Gravitational acceleration, in m/s^2. */
-#ifndef CAR_GRAVITY_MPS2
-#define CAR_GRAVITY_MPS2 (9.81f)
-#endif
-
-/* Speed unit conversion. The API, the state and every speed tunable speak
- * km/h; only the internal force integration works in SI (m/s). */
-#ifndef CAR_KMH_PER_MPS
-#define CAR_KMH_PER_MPS (3.6f)
-#endif
-
-/* Simulation step period, in milliseconds (10 ms = 100 Hz update rate). */
-#ifndef CAR_SIM_PERIOD_MS
-#define CAR_SIM_PERIOD_MS (10)
-#endif
-
-/* Longest time step integrated in one go, in seconds. A larger gap (scheduler
- * stall, debugger break) is clamped so the model never jumps. */
-#ifndef CAR_SIM_MAX_STEP_S
-#define CAR_SIM_MAX_STEP_S (0.1f)
-#endif
-
-/* Below this speed the car is treated as standing still, in km/h. */
-#ifndef CAR_SPEED_EPSILON_KMH
-#define CAR_SPEED_EPSILON_KMH (0.18f)
-#endif
-
-/* FreeRTOS resources of the internal simulation task. */
-#ifndef CAR_TASK_STACK_SIZE
-#define CAR_TASK_STACK_SIZE (3072)
-#endif
-
-#ifndef CAR_TASK_PRIORITY
-#define CAR_TASK_PRIORITY (5)
-#endif
-
-/* -------------------------------------------------------------------------
  * Vehicle state and API
+ *
+ * The physics tunables (mass, forces, drag, task resources, ...) are Kconfig
+ * options: run "idf.py menuconfig" and open "Component config -> Car
+ * Simulation". The shipped baseline lives in sdkconfig.defaults.
  * ---------------------------------------------------------------------- */
 
 typedef struct {
