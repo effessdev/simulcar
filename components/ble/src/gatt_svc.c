@@ -185,6 +185,16 @@ static int8_t steering_percent(float steering) {
  * ------------------------------------------ */
 
 /*
+ * 1. Handling a Write Operation (when ctxt->op ==
+ * BLE_GATT_ACCESS_OP_WRITE_CHR): the incoming payload is contained inside
+ * ctxt->om.
+ *
+ * 2. Handling a Read Operation (when ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR):
+ * ctxt->om is used to append the data you want to send back as a response using
+ * NimBLE's os_mbuf_append function.
+ */
+
+/*
  *  Write a pedal position or read back the current one.
  *  Both pedals share this callback; the attribute handle picks the pedal.
  */
@@ -375,8 +385,8 @@ void gatt_svr_set_control(const ble_control_iface_t *control) {
 }
 
 /*
- *  Push the current speed to the subscribed peer.
- *  Called periodically; does nothing while no peer listens.
+ * Called from ble.c car_status_task. Does nothing while no peer
+ * listens.
  */
 void gatt_svr_notify_car_status(void) {
   if (s_control == NULL || !speed_notify_status ||
