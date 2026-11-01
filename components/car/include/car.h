@@ -24,7 +24,8 @@ typedef struct {
 } car_state_t;
 
 /**
- * @brief Initialize the car at standstill and start its simulation task.
+ * @brief Initialize the car at standstill and start its simulation and motor
+ * output tasks.
  *
  * Safe to call more than once; subsequent calls are a no-op.
  */
@@ -53,8 +54,9 @@ void car_set_brake(float brake);
  * @brief Set the turn direction, -1.0 (full left) through 0.0 (straight) to
  * 1.0 (full right).
  *
- * The value is only stored in the state; the simulation does not steer with
- * it. Values outside -1.0 - 1.0 and NaN are clamped to 0.0.
+ * The physics model does not steer with it: the value is only stored in the
+ * state, and the hardware output task applies it to the real steering servo.
+ * Values outside -1.0 - 1.0 and NaN are clamped to 0.0.
  */
 void car_set_steering(float steering);
 

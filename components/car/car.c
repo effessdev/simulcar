@@ -1,5 +1,7 @@
 #include "car.h"
 
+#include "car_actual.h"
+
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -181,8 +183,21 @@ esp_err_t car_init(void) {
     return ESP_OK;
   }
 
+  TaskHandle_t sim_task = NULL;
   if (xTaskCreate(car_task, "car", CONFIG_CAR_TASK_STACK_SIZE, NULL,
-                  CONFIG_CAR_TASK_PRIORITY, NULL) != pdPASS) {
+                  CONFIG_CAR_TASK_PRIORITY, &sim_task) != pdPASS) {
+    taskENTER_CRITICAL(&s_lock);
+    s_initialized = false;
+    taskEXIT_CRITICAL(&s_lock);
+    return ESP_ERR_NO_MEM;
+  }
+
+  /* The motors just follow the state the model publishes, so the output task
+   * is started together with the simulation. If it cannot start, the model is
+   * stopped again instead of running without hardware. */
+  if (car_actual_start() != ESP_OK) {
+    vTaskDelete(sim_task);
+
     taskENTER_CRITICAL(&s_lock);
     s_initialized = false;
     taskEXIT_CRITICAL(&s_lock);
