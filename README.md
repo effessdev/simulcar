@@ -1,6 +1,12 @@
 # SimulCar README
 
-## Driving the car over BLE
+## Driving the car using the controller
+
+Link to the controller:
+
+https://effessdev.github.io/simulcar/controller.html
+
+## Driving the car using nRF Connect
 
 The device advertises as `SimulCar` and exposes one primary service,
 `6d5a0001-8b1f-4f2e-9c3d-1a2b3c4d5e6f`, with four characteristics:
