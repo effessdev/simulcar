@@ -1,4 +1,6 @@
-# SimulCar README
+# SimulCar
+
+SimulCar is a Bluetooth-controlled toy car that runs a physics model of a regular sized car underneath. So you get the feel of driving a larger car.
 
 ## Driving the car using the controller
 
